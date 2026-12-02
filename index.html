@@ -525,14 +525,14 @@ const BRANDINFO = {
   "Bắp Rang Garrett": {
     title: "BẮP RANG GARRETT SINGAPORE",
     uen: "Hàng Singapore · bán và thu tiền tại Việt Nam",
-    paynow: "Chuyển khoản · BIDV · STK 96247J5EWN · Chủ TK: NGUYEN THANH NHU THUY (Tài khoản nhận tiền của Bắp rang Garrett Singapore)",
+    paynow: "Chuyển khoản · BIDV · STK 96247J5EWN · Chủ TK: NGUXXX THAXX NHX THXX (Tài khoản nhận tiền của Bắp rang Garrett Singapore)",
     logo: "LG_BRG", qr: "QR_VN",
     pages: ["🍿 Page: Bắp rang Garrett Singapore", "🛒 Mua lẻ: +84 9180 13133", "📦 Mua sỉ: +65 9784 9990"]
   },
   "Dầu Gió": {
     title: "DẦU GIÓ SINGAPORE",
     uen: "Hàng Singapore · bán và thu tiền tại Việt Nam",
-    paynow: "Chuyển khoản · BIDV · STK 96247J5EWN · Chủ TK: NGUYEN THANH NHU THUY (Tài khoản nhận tiền của Dầu gió Singapore)",
+    paynow: "Chuyển khoản · BIDV · STK 96247J5EWN · Chủ TK: NGUXXX THAXX NHX THXX (Tài khoản nhận tiền của Dầu gió Singapore)",
     logo: "LG_DG", qr: "QR_VN",
     pages: ["🌿 Page: Dầu gió Singapore", "📞 +65 9784 9990", "📞 +84 9180 13133 · +84 9033 69333"]
   },
@@ -2634,7 +2634,8 @@ async function billImage(o){
   }
   (o.returns||[]).forEach(r=> kvRow(t.refund + (r.reason ? " (" + r.reason + ")" : ""), "−" + M(r.amount), {grey:true, mono:true, vcolor:"#b23a2e"}));
   kvRow(t.total, M(total), {bold:true, size:17, mono:false});
-  if(orderCur(o) === "VND"){
+  /* chỉ bill vận chuyển (JCExpress) mới cần tỷ giá; brand bán VN thì không */
+  if(orderCur(o) === "VND" && isShipBrand(o.brand)){
     kvRow(t.fx, "1 S$ = " + vnd(R), {grey:true, mono:true});
     kvRow(t.inSgd, "≈ " + money(total / R), {grey:true, mono:true});
   }
