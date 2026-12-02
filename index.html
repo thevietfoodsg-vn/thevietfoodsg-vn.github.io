@@ -535,7 +535,7 @@ const BRANDINFO = {
   "Dầu Gió": {
     title: "DẦU GIÓ SINGAPORE",
     uen: "",
-    bnote: "Hàng order — tuần về theo chuyến, không trữ tồn, hàng luôn mới.\nShop không nhận COD, quý khách chuyển khoản theo bill để shop đặt đủ hàng.",
+    bnote: "Hàng order — tuần về theo chuyến, không trữ tồn, hàng luôn mới.\nBán theo lot: 1 lot = 12 chai, shop không bán lẻ.\nShop không nhận COD, quý khách chuyển khoản theo bill để shop đặt đủ hàng.",
     thanks: "Cảm ơn quý khách đã tin tưởng",
     thanks2: "Chúc quý khách và gia đình luôn khoẻ mạnh",
     paynow: "Chuyển khoản · BIDV · STK 96247J5EWN · Chủ TK: NGUXXX THAXX NHX THXX (Tài khoản nhận tiền của Dầu gió Singapore)",
@@ -735,6 +735,11 @@ function orderTotal(o){ return (o.items||[]).reduce((s,i)=> s + i.qty*i.price, 0
    o.rate         → tỷ giá riêng của đơn; không có thì lấy tỷ giá chung  */
 function orderCur(o){ return (o && o.cur === "VND") ? "VND" : "SGD"; }
 function orderRate(o){ const r = o && parseFloat(o.rate); return (r > 0) ? r : rate(); }
+/* ghi chú nội bộ (máy đọc tin nhắn tự thêm) không được in lên bill khách */
+function custNote(o){
+  return String((o && o.note) || "").split(" · ")
+    .filter(x => x.trim() && x.indexOf("[nội bộ]") !== 0).join(" · ");
+}
 /* câu riêng theo thương hiệu — không có thì lấy câu chung trong Cài đặt */
 function brandNote(b){ return (BRANDINFO[b] || {}).bnote || ""; }
 function thanks1(o, t, en){
@@ -1006,10 +1011,12 @@ function num(s){
    "10 ổ bánh mì không" → SL 10 · đơn vị "ổ" · món "Bánh mì không"      */
 const UNIT_ACCENT = ["cái","chiếc","ổ","bịch","gói","hộp","ký","gram","gam","set","phần","cây","chai",
   "lọ","thùng","con","túi","bó","vỉ","khay","hũ","hủ","lon","bao","miếng","lát","xâu","tô","dĩa","đĩa",
-  "ly","cốc","suất","khúc","quả","buồng","nải","chùm","cặp","đôi","kg","g","gr","kí"];
+  "ly","cốc","suất","khúc","quả","buồng","nải","chùm","cặp","đôi","kg","g","gr","kí",
+  "lot","lô","lốc","thùng","kiện","bộ","đôi","xị","chục","tá"];
 /* danh sách không dấu — chỉ những chữ không đụng nghĩa khác (bỏ bo/bò, to/tô, cay/cây…) */
 const UNIT_PLAIN = ["cai","chiec","bich","goi","hop","kg","ky","gram","gam","gr","set","phan","chai",
-  "thung","tui","khay","lon","mieng","lat","xau","dia","suat","chum","cap","vi","khuc"];
+  "thung","tui","khay","lon","mieng","lat","xau","dia","suat","chum","cap","vi","khuc",
+  "lot","loc","kien","bo_","ta_"];
 function splitUnit(name){
   const raw = String(name||"").trim();
   const words = raw.split(/\s+/);
@@ -1325,7 +1332,7 @@ function parseOrderMsg(txt){
     out.lines.forEach(l=>{ perUnit += l.qty * l.price; perLine += l.price; });
     if(Math.abs(perLine - out.total) < 0.02 && Math.abs(perUnit - out.total) > 0.02){
       out.lines.forEach(l=>{ if(l.qty > 1) l.price = +(l.price / l.qty).toFixed(2); });
-      rest.push("Giá ghi là tiền cả dòng — app đã chia ra đơn giá");
+      rest.push("[nội bộ] Giá ghi là tiền cả dòng — app đã chia ra đơn giá");
     }
   }else if(out.lines.length){
     /* Không có dòng Tổng → lấy giá trong Kho làm chuẩn.
@@ -1342,7 +1349,7 @@ function parseOrderMsg(txt){
         l.price = +(l.price / l.qty).toFixed(2); fixed++;
       }
     });
-    if(fixed) rest.push("Giá ghi là tiền cả dòng — app đã chia ra đơn giá theo giá Kho");
+    if(fixed) rest.push("[nội bộ] Giá ghi là tiền cả dòng — app đã chia ra đơn giá theo giá Kho");
   }
   if(!out.address){
     const post = String(txt||"").match(/\bS?(\d{6})\b/);
@@ -2378,7 +2385,7 @@ function billHTML(o){
     + (brandNote(o.brand) ? '<hr><div style="font-size:11px;line-height:1.6;color:#4a4a46">'+brandNote(o.brand).split("\n").map(x=>esc(x)).join("<br>")+'</div>' : "")
     + '<div class="ft" style="margin-top:14px"><b style="font-size:13px">'+esc(thanks1(o,t,en))+'</b>'
     + '<br><span style="font-size:12px;color:#12100e">'+esc(thanks2of(o,t,en))+'</span></div>'
-    + (o.note ? '<hr><div style="font-size:11.5px">'+t.note+': '+esc(o.note)+'</div>' : "")
+    + (custNote(o) ? '<hr><div style="font-size:11.5px">'+t.note+': '+esc(custNote(o))+'</div>' : "")
     + '<hr>'
     + '<div class="ft" style="margin-top:6px">'+bi.pages.map(p=>esc(p)).join("<br>")+'</div>'
     + '</div>';
@@ -2415,7 +2422,7 @@ function billText(o){
   R.push(t.pay + ": " + (!o.payMethod || o.payMethod==="Chưa chọn" ? "" : o.payMethod + " · ") + payTxt(o));
   if(brandPaynow(o.brand)) R.push(payLabel(o) + ": " + brandPaynow(o.brand));
   if(brandQR(o.brand) && o.pay !== "da") R.push(en ? "(Printed bill has a PayNow QR to scan)" : "(Bill in ra có mã QR PayNow để quét)");
-  if(o.note) R.push(t.note + ": " + o.note);
+  if(custNote(o)) R.push(t.note + ": " + custNote(o));
   R.push("");
   if(brandNote(o.brand)){ R.push(""); R.push(brandNote(o.brand)); }
   R.push("");
@@ -2705,7 +2712,7 @@ async function billImage(o){
     c.fillText(payLabel(o), PAD, y); y += 17;
     wrap(brandPaynow(o.brand), 12.5, INK, "left");
   }
-  if(o.note){ y += 4; wrap(t.note + ": " + o.note, 12.5, GREY, "left"); }
+  if(custNote(o)){ y += 4; wrap(t.note + ": " + custNote(o), 12.5, GREY, "left"); }
   y += 6; dash();
 
   if(qr){
