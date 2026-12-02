@@ -943,6 +943,16 @@ function nowStamp(){ const d=new Date(); return todayStr(d)+" "+pad(d.getHours()
 /* mã nhân viên dùng lần gần nhất trên máy này */
 function lastAgent(){ try{ return localStorage.getItem("3sis_agent") || ""; }catch(e){ return ""; } }
 /* ---- SỔ KHÁCH QUEN: nhớ tên và địa chỉ theo số điện thoại ---- */
+/* Số SG 8 chữ số thì cắt còn 8; số Việt Nam phải giữ nguyên cả số 0 đầu */
+function cleanPhone(raw){
+  const d = String(raw||"").replace(/\D/g,"");
+  if(!d) return "";
+  if(/^65\d{8}$/.test(d))      return d.slice(-8);        /* +65 9123 4567 */
+  if(/^[689]\d{7}$/.test(d))   return d;                   /* 9123 4567 */
+  if(/^84\d{9}$/.test(d))      return "0" + d.slice(2);    /* +84 938 776 655 */
+  if(/^0\d{8,10}$/.test(d))    return d;                   /* 0938 776 655 */
+  return d;
+}
 function phoneKey(p){ const d = String(p||"").replace(/\D/g,""); return d.length >= 8 ? d.slice(-8) : ""; }
 function customerBook(){
   const m = {};
@@ -1193,7 +1203,7 @@ function parseOrderMsg(txt){
 
     if((m = line.match(/^(?:s[đd]t|so\s*dien\s*thoai|số\s*điện\s*thoại|phone|tel|hp|[đd]\s*t|mobile|contact)\s*[:.\-]?\s*(.+)$/i))){
       const d = m[1].replace(/\D/g,"");
-      if(d.length >= 8) out.phone = d.slice(-8);
+      out.phone = cleanPhone(d);
       addrMode = false; return;
     }
     /* nhãn tiếng Anh: Order: 2/9/2026 · Delivery: 2/9/2026 */
@@ -2611,11 +2621,35 @@ async function billImage(o){
     dash();
   }
 
+  /* Đo bề rộng thật của từng cột — tiền Việt dài hơn S$ nhiều, để cứng là đè chữ */
+  const GAP = 12, X_AMT = W - PAD;
+  let wAmt = 0, wPrice = 0, wQty = 0;
+  c.font = "13px " + MONO;
+  (o.items||[]).forEach(i=> wAmt = Math.max(wAmt, c.measureText(M(i.qty * i.price)).width));
+  c.font = "12px " + MONO;
+  (o.items||[]).forEach(i=> wPrice = Math.max(wPrice, c.measureText(i.price ? M(i.price) : "—").width));
+  c.font = "12px " + SANS;
+  (o.items||[]).forEach(i=> wQty = Math.max(wQty, c.measureText(i.qty + " " + i.unit).width));
+  c.font = "700 11px " + SANS;
+  wAmt   = Math.max(wAmt,   c.measureText(t.amt).width);
+  wQty   = Math.max(wQty,   c.measureText(t.qty).width);
+  wPrice = Math.max(wPrice, c.measureText(t.unitp).width);
+  const X_QTY = X_AMT - wAmt - GAP;          /* canh phải */
+  const X_PRICE = X_QTY - wQty - GAP;        /* canh phải */
+  const W_NAME = Math.max(90, X_PRICE - wPrice - GAP - PAD);
+  /* cắt tên món theo số pixel còn lại, không cắt cứng theo ký tự */
+  function fitName(txt){
+    c.font = "13px " + SANS;
+    if(c.measureText(txt).width <= W_NAME) return txt;
+    let s2 = txt;
+    while(s2.length > 1 && c.measureText(s2 + "…").width > W_NAME) s2 = s2.slice(0, -1);
+    return s2 + "…";
+  }
   c.textAlign = "left"; c.font = "700 11px " + SANS; c.fillStyle = GREY;
   c.fillText(t.item, PAD, y);
-  c.textAlign = "right"; c.fillText(t.unitp, W - PAD - 145, y);
-  c.textAlign = "center"; c.fillText(t.qty, W - PAD - 100, y);
-  c.textAlign = "right"; c.fillText(t.amt, W - PAD, y);
+  c.textAlign = "right"; c.fillText(t.unitp, X_PRICE, y);
+  c.textAlign = "right"; c.fillText(t.qty, X_QTY, y);
+  c.textAlign = "right"; c.fillText(t.amt, X_AMT, y);
   y += 20;
   function drawItems(arr, heading){
     if(!arr.length) return;
@@ -2625,13 +2659,13 @@ async function billImage(o){
     }
     arr.forEach(i=>{
       c.textAlign = "left"; c.font = "13px " + SANS; c.fillStyle = INK;
-      c.fillText(i.name.length > 30 ? i.name.slice(0,29) + "…" : i.name, PAD, y);
+      c.fillText(fitName(i.name), PAD, y);
       c.textAlign = "right"; c.font = "12px " + MONO; c.fillStyle = GREY;
-      c.fillText(i.price ? M(i.price) : "—", W - PAD - 145, y);
-      c.textAlign = "center"; c.font = "12px " + SANS; c.fillStyle = GREY;
-      c.fillText(i.qty + " " + i.unit, W - PAD - 100, y);
+      c.fillText(i.price ? M(i.price) : "—", X_PRICE, y);
+      c.textAlign = "right"; c.font = "12px " + SANS; c.fillStyle = GREY;
+      c.fillText(i.qty + " " + i.unit, X_QTY, y);
       c.textAlign = "right"; c.font = "13px " + MONO; c.fillStyle = INK;
-      c.fillText(M(i.qty * i.price), W - PAD, y);
+      c.fillText(M(i.qty * i.price), X_AMT, y);
       y += 19;
       if(i.note){
         c.textAlign = "left"; c.font = "12px " + SANS; c.fillStyle = "#b26a12";
