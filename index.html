@@ -864,22 +864,48 @@ function orderParts(o){
 }
 /* ---- MÃ BILL: YYMMDD ngày giao + số thứ tự trong ngày đó (26082501) ---- */
 function yymmdd(d){ const p = String(d||todayStr()).split("-"); return p[0].slice(2) + p[1] + p[2]; }
-function nextBillCode(date, selfId){
-  const pre = yymmdd(date);
+
+/* ====== MÃ BILL ======
+   Dạng:  <MÃ NGÁCH><NĂM><THÁNG NGÀY><SỐ THỨ TỰ 3 CHỮ SỐ>
+   Ví dụ: 3SIS20261203047  ·  BGR20261203012  ·  JCE20270101001
+   - 8 số giữa = NGÀY ĐẶT HÀNG (không phải ngày giao)
+   - 3 số cuối đếm LIÊN TỤC CẢ NĂM, riêng từng ngách, 1/1 mới về 001
+   - quá 999 thì tự nới ra 4 chữ số, không bị kẹt                        */
+const BRANDCODE = {
+  "Viet SG Food":     "VFS",
+  "VNM Food":         "VNM",
+  "3 Sisters":        "3SIS",
+  "Khai Tâm Chay":    "KTC",
+  "Bánh Mì Chả Lụa":  "BMCL",
+  "JCExpress":        "JCE",
+  "Bắp Rang Garrett": "BGR",
+  "Dầu Gió":          "DAG"
+};
+function brandCode(b){ return BRANDCODE[b] || "DON"; }
+/* ngày dùng để đánh mã: ưu tiên ngày đặt, chưa có thì lấy ngày giao */
+function codeDate(o){ return (o && o.odate) || (o && o.date) || todayStr(); }
+function ymd8(d){ const p = String(d||todayStr()).split("-"); return p[0] + p[1] + p[2]; }
+
+function nextBillCode(o){
+  const bc = brandCode(o.brand), nam = ymd8(codeDate(o)).slice(0, 4);
+  const dau = bc + nam;                      /* vd "3SIS2026" */
   let mx = 0;
-  DB.orders.forEach(o=>{
-    if(o.id === selfId || !o.code) return;
-    if(String(o.code).indexOf(pre) === 0){
-      const n = parseInt(String(o.code).slice(6), 10);
-      if(n > mx) mx = n;
-    }
+  DB.orders.forEach(x=>{
+    if(x.id === o.id || !x.code) return;
+    const c = String(x.code);
+    if(c.indexOf(dau) !== 0) return;          /* khác ngách hoặc khác năm */
+    const n = parseInt(c.slice(dau.length + 4), 10);   /* bỏ 4 số tháng-ngày */
+    if(n > mx) mx = n;
   });
-  return pre + String(mx + 1).padStart(2, "0");
+  const stt = mx + 1;
+  return bc + ymd8(codeDate(o)) + String(stt).padStart(3, "0");
 }
 function orderCode(o){ return o.code || o.id.slice(-4).toUpperCase(); }
 /* cấp mã mới nếu chưa có, hoặc nếu đổi ngày giao sang ngày khác */
 function ensureCode(o){
-  if(!o.code || String(o.code).indexOf(yymmdd(o.date)) !== 0) o.code = nextBillCode(o.date, o.id);
+  /* cấp mã mới khi chưa có, hoặc khi đổi ngách / đổi năm / đổi ngày đặt */
+  const dung = brandCode(o.brand) + ymd8(codeDate(o));
+  if(!o.code || String(o.code).indexOf(dung) !== 0) o.code = nextBillCode(o);
   return o.code;
 }
 
