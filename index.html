@@ -961,6 +961,46 @@ function checkAddress(a, brand){
   if(body.replace(/\s+/g,"").length < 5) miss.push("tên đường hoặc tên toà nhà");
   return {ok: miss.length === 0, miss, soft};
 }
+/* ---- ĐOÁN MÃ BƯU CHÍNH khi nhân viên quên ghi ----
+   Không gọi dịch vụ ngoài (OneMap đòi token hết hạn 3 ngày). Thay vào đó học
+   từ chính đơn cũ: cùng địa chỉ thì lấy nguyên mã, cùng đường khác block thì
+   ghép 3 số đầu của mã với số block (quy tắc đánh mã HDB).                   */
+function addrParts(s){
+  const t = String(s || "").replace(/\s+/g, " ").trim();
+  let blk = "", m;
+  if((m = t.match(/\b(?:blk|block|bl)\s*\.?\s*(\d{1,4}[A-Za-z]?)\b/i))) blk = m[1].toUpperCase();
+  else if((m = t.match(/^\s*(\d{1,4}[A-Za-z]?)\s+\p{L}/u)))             blk = m[1].toUpperCase();
+  const road = t
+    .replace(/\b(?:blk|block|bl)\s*\.?\s*\d{1,4}[A-Za-z]?\b/ig, " ")
+    .replace(new RegExp(SG_UNIT_RE.source, "ig"), " ")
+    .replace(/\bsingapore\b|\bs'?pore\b/ig, " ")
+    .replace(/(?:^|[^\d])\d{6}(?![\d])/g, " ")
+    .replace(/^[\s,.\-]*\d{1,4}[A-Za-z]?\s+/, "")
+    .replace(/[,.]/g, " ")
+    .replace(/\s+/g, " ").trim();
+  return {blk: blk, road: norm(road)};
+}
+function guessPostcode(addr){
+  const me = addrParts(addr);
+  if(!me.road || me.road.length < 4) return null;
+  const seen = [];
+  DB.orders.forEach(o=>{
+    const a = String(o.address || "");
+    const m = a.match(/(?:^|[^\d])(\d{6})(?![\d])/);
+    if(!m) return;
+    const p = addrParts(a);
+    if(p.road && p.road.length >= 4) seen.push({road:p.road, blk:p.blk, code:m[1]});
+  });
+  const cung = seen.filter(s=> s.road === me.road || s.road.indexOf(me.road) >= 0 || me.road.indexOf(s.road) >= 0);
+  if(!cung.length) return null;
+  const y = cung.find(s=> s.blk && me.blk && s.blk === me.blk);
+  if(y) return {code:y.code, sure:true, from:"đơn cũ cùng Blk " + y.blk};
+  if(me.blk && /^\d{1,4}$/.test(me.blk)){
+    return {code: cung[0].code.slice(0, 3) + String(me.blk).padStart(3, "0"), sure:false,
+            from:"suy từ Blk " + cung[0].blk + " cùng đường (" + cung[0].code + ") — kiểm lại"};
+  }
+  return {code:cung[0].code, sure:false, from:"đơn cũ cùng đường — kiểm lại"};
+}
 /* bỏ dấu để tìm "xoai" ra "Xoài" */
 function norm(s){ return String(s||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/đ/g,"d").replace(/\s+/g," ").trim(); }
 /* món hay đặt nhất, lấy từ lịch sử đơn */
@@ -1729,6 +1769,17 @@ function bulkWarn(r){
   return w;
 }
 
+/* gợi ý mã bưu chính cho một dòng trong danh sách Dán cả lô */
+function bulkGoiMa(r, i){
+  const ck = checkAddress(r.p.address || "", r.brand);
+  if(ck.ok || ck.miss.indexOf("mã bưu chính 6 số") < 0) return "";
+  const g = guessPostcode(r.p.address || "");
+  if(!g) return "";
+  return '<button type="button" class="btn soft sm bkma" data-i="' + i + '" data-code="' + g.code + '" style="margin-top:5px">'
+    + (g.sure ? "✓ Dùng mã " : "Thử mã ") + g.code + '</button>'
+    + '<div style="font-size:11px;color:var(--ink-3);margin-top:2px">' + esc(g.from) + '</div>';
+}
+
 function drawBulkList(){
   const box = document.getElementById("bulklist"); if(!box) return;
   box.innerHTML = '<div class="sec-h" style="margin-top:16px"><h2>Thấy ' + BULK_ROWS.length + ' đơn</h2></div>'
@@ -1748,8 +1799,14 @@ function drawBulkList(){
         +   '<select class="bkbrand" data-i="' + i + '" style="font-size:12px;padding:4px 6px;margin:4px 0">'
         +     BRANDS.map(x=> '<option' + (r.brand === x ? " selected" : "") + '>' + x + '</option>').join("") + '</select>'
         +   (w.length ? '<div class="addrmiss" style="margin-top:4px;font-size:11.5px">⚠ ' + w.join("<br>⚠ ") + '</div>' : "")
+        +   bulkGoiMa(r, i)
         + '</div></div></div>';
     }).join("");
+  box.querySelectorAll(".bkma").forEach(b=> b.onclick = ()=>{
+    const r = BULK_ROWS[+b.dataset.i];
+    r.p.address = String(r.p.address || "").trim().replace(/[,\s]+$/, "") + ", Singapore " + b.dataset.code;
+    drawBulkList();
+  });
   box.querySelectorAll(".bkchk").forEach(c=> c.onchange = ()=>{ BULK_ROWS[+c.dataset.i].ok = c.checked; });
   box.querySelectorAll(".bkbrand").forEach(s=> s.onchange = ()=>{
     BULK_ROWS[+s.dataset.i].brand = s.value; drawBulkList();
@@ -2209,9 +2266,23 @@ function orderForm(id){
     const ck = checkAddress(v, bnow);
     const nhac = (ck.soft && ck.soft.length)
       ? '<div class="addrmiss" style="opacity:.75">Chưa có ' + ck.soft.join(" · ") + '</div>' : "";
-    box.innerHTML = ck.ok
-      ? '<div class="addrok">✓ Địa chỉ hợp lệ — xuất bill được</div>' + nhac
-      : '<div class="addrmiss">⚠ Còn thiếu: <b>' + ck.miss.join("</b> · <b>") + '</b></div>' + nhac;
+    /* quên mã bưu chính → mời dùng mã đoán từ đơn cũ */
+    let goi = "";
+    if(!ck.ok && ck.miss.indexOf("mã bưu chính 6 số") >= 0){
+      const g = guessPostcode(v);
+      if(g) goi = '<button type="button" class="btn soft sm" id="dungmabc" data-code="' + g.code + '" style="margin-top:6px">'
+        + (g.sure ? "✓ Dùng mã " : "Thử mã ") + g.code + '</button>'
+        + '<div style="font-size:11px;color:var(--ink-3);margin-top:3px">' + esc(g.from) + '</div>';
+    }
+    box.innerHTML = (ck.ok
+      ? '<div class="addrok">✓ Địa chỉ hợp lệ — xuất bill được</div>'
+      : '<div class="addrmiss">⚠ Còn thiếu: <b>' + ck.miss.join("</b> · <b>") + '</b></div>') + nhac + goi;
+    const bmc = document.getElementById("dungmabc");
+    if(bmc) bmc.onclick = ()=>{
+      const ta = document.getElementById("f_address");
+      ta.value = (ta.value.trim().replace(/[,\s]+$/, "") + ", Singapore " + bmc.dataset.code);
+      drawAddrCheck();
+    };
     if(okBtn){ okBtn.disabled = !ck.ok; okBtn.style.opacity = ck.ok ? "" : ".45"; }
   }
   /* nhận ra khách quen theo số điện thoại, điền sẵn tên và địa chỉ */
