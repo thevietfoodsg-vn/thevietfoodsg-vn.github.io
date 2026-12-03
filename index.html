@@ -1110,16 +1110,18 @@ function splitAgent(s){
     const code = asIs.toUpperCase().replace(/\s+/g,"");
     const bare = code.replace(/[^A-Z0-9]/g,"");
     if(!bare) return null;
-    /* Chỉ coi là MÃ khi nhân viên viết IN HOA (MT · CL · TH-DINH · MT- VSF),
-       hoặc có chứa mã page đã biết. "Vi - Angelina Tran" → Angelina Tran là
-       TÊN KHÁCH, không phải mã, nên không tách.                            */
-    const looksLikeCode = /^[A-Z0-9\s\-–—]+$/.test(asIs) || !!brandFromAgent(code);
+    /* Chỉ coi là MÃ khi nhân viên viết IN HOA (MT · CL · TH-DINH · MT- VSF · THĐ),
+       hoặc có chứa mã page đã biết, hoặc rất ngắn mà có từ 2 chữ hoa trở lên
+       (ThL · MTr). "Vi - Angelina Tran" và "Vi - Lan" → là TÊN KHÁCH, không tách. */
+    const soChuHoa = (asIs.match(/\p{Lu}/gu) || []).length;
+    const looksLikeCode = /^[\p{Lu}0-9\s\-–—]+$/u.test(asIs) || !!brandFromAgent(code)
+                          || (bare.length <= 4 && soChuHoa >= 2);
     if(!looksLikeCode) return null;
     return (bare.length <= 7 || brandFromAgent(code)) ? code : null;
   }
-  let m = t.match(/^(.+?)\s*[-–—\/|]\s*([A-Za-z0-9\s\-–—]{1,16})$/);
+  let m = t.match(/^(.+?)\s*[-–—\/|]\s*([\p{L}0-9\s\-–—]{1,16})$/u);
   if(m && m[1].trim()){ const c = ok(m[2]); if(c) return {name:m[1].trim(), agent:c}; }
-  m = t.match(/^(.+?)\s*[\(\[]\s*([A-Za-z0-9\s\-–—]{1,16})\s*[\)\]]\s*$/);
+  m = t.match(/^(.+?)\s*[\(\[]\s*([\p{L}0-9\s\-–—]{1,16})\s*[\)\]]\s*$/u);
   if(m && m[1].trim()){ const c = ok(m[2]); if(c) return {name:m[1].trim(), agent:c}; }
   return {name:t, agent:""};
 }
@@ -1368,7 +1370,8 @@ function parseOrderMsg(txt){
     if((m = line.match(/^(?:m[aã]\s*)?(?:nv|nh[aâ]n\s*vi[eê]n|sale|staff)\s*[:.\-]\s*([A-Za-z0-9]{1,6})\s*$/i))){
       out.agent = m[1].toUpperCase(); addrMode = false; return;
     }
-    if(!out.customer && (m = line.match(/^\d+\s*[.)]\s*(.+)$/))){
+    /* "1. Tên khách" · "1- Tên khách" · "1) Tên khách" — nhân viên gõ kiểu nào cũng nhận */
+    if(!out.customer && (m = line.match(/^\d+\s*[.)\-–—]\s*(.+)$/))){
       const s = splitAgent(m[1]); out.customer = s.name; if(s.agent && !out.agent) out.agent = s.agent;
       addrMode = false; return;
     }
@@ -1567,7 +1570,8 @@ function viewOrders(){
   const lateSum = late.reduce((s,o)=> s + orderNet(o) - (o.deposit||0), 0);
 
   $("#v-orders").innerHTML =
-    '<button class="btn" id="newOrder" style="margin-bottom:10px">+ Đơn mới</button>'
+    '<button class="btn" id="newOrder" style="margin-bottom:8px">+ Đơn mới</button>'
+    + '<button class="btn soft" id="bulkPaste" style="width:100%;margin-bottom:10px">📋 Dán cả lô — nhiều đơn một lượt</button>'
     + (ROLE!=="owner" ? '<button class="btn ghost sm" id="mySheet" style="width:100%;margin-bottom:12px">📒 Sổ bill của tôi'+(lastAgent()?" — "+esc(lastAgent()):"")+'</button>' : "")
     + (late.length ? '<div class="note" style="margin-bottom:10px;border-color:var(--danger);background:var(--danger-soft)">'
         + '<b>⏰ '+late.length+' bill quá hạn chưa thu — '+money(lateSum)+'</b><br>'
@@ -1586,6 +1590,7 @@ function viewOrders(){
         : '<div class="empty"><strong>Chưa có đơn nào</strong>Bấm “Đơn mới” hoặc dán tin nhắn khách vào để tạo đơn.</div>');
 
   $("#newOrder").onclick = ()=> orderForm(null);
+  { const bp = $("#bulkPaste"); if(bp) bp.onclick = ()=> bulkForm(); }
   const sl = $("#showLate"); if(sl) sl.onclick = ()=>{ F.status = "late"; viewOrders(); };
   const ms = $("#mySheet");
   if(ms) ms.onclick = ()=>{
@@ -1602,6 +1607,197 @@ function viewOrders(){
 }
 
 /* ---- form đơn ---- */
+/* ============== DÁN CẢ LÔ — tách nhiều đơn từ một đoạn chat ==============
+   Nhân viên quăng đơn rải rác trong group. Copy nguyên đoạn chat dán vào đây,
+   app tự cắt ra từng đơn, đọc từng đơn, cho xem trước rồi tạo một lượt.      */
+const BULK_HEAD = /^\s*\d{1,2}\s*[.)\-–—]\s*\S/;      /* "1. Tên khách - MT" */
+const BULK_END  = /ng[aà]y\s*(?:giao|đặt|order)|đã\s*(?:thanh\s*to[aá]n|ck|thu|tr[aả])|ch[uư]a\s*thu|^\s*t[oổ]ng\b/i;
+
+function splitOrderBlocks(txt){
+  const lines = String(txt || "").replace(/\r/g, "").split("\n");
+  const raw = []; let cur = null;
+  lines.forEach(ln=>{
+    if(BULK_HEAD.test(ln)){ if(cur) raw.push(cur); cur = [ln.trim()]; return; }
+    if(cur) cur.push(ln);
+  });
+  if(cur) raw.push(cur);
+  const out = [];
+  raw.forEach(b=>{
+    /* cắt đuôi: bỏ phần tán gẫu nằm sau dòng có nghĩa cuối cùng của đơn */
+    let last = -1;
+    b.forEach((ln, i)=>{ if(BULK_END.test(ln)) last = i; });
+    const block = (last >= 0 ? b.slice(0, last + 1) : b).join("\n").trim();
+    const coGia  = /[\d][\d.,]*\s*(?:\$|₫|vn[dđ])|[\$₫]\s*[\d]/i.test(block);
+    const coNgay = /ng[aà]y\s*(?:đặt|giao|order)/i.test(block);
+    const coDc   = /(?:[đd]\s*\/?\s*c|địa\s*chỉ|dia\s*chi|address)\s*[:.\-]/i.test(block)
+                || /(?:^|[^\d])\d{6}(?![\d])/.test(block);
+    if(coGia && (coNgay || coDc)) out.push(block);
+  });
+  return out;
+}
+
+/* dựng bản ghi đơn từ kết quả đọc tin nhắn — cùng khuôn với form tay */
+function recFromParse(p, brand){
+  const items = [];
+  (p.lines || []).forEach(l=>{
+    if(!(l.qty > 0) || !String(l.name || "").trim()) return;
+    const it = matchItem(l.name);
+    const khop = it && norm(it.name) === norm(l.name) && (!l.price || Math.abs(it.price - l.price) < 0.01);
+    if(khop) items.push({sku:it.sku, name:it.name, unit:it.unit, qty:l.qty, price:it.price, cost:itemCost(it), kg:itemKg(it)});
+    else items.push({sku:"AD" + uid().slice(-5).toUpperCase(), name:String(l.name).trim(),
+                     unit:l.unit || "phần", qty:l.qty, price:l.price || 0, cost:0, kg:0,
+                     note:l.note || "", fee: !!l.fee});
+  });
+  const rec = {
+    id: uid(), brand: brand,
+    cur: isVndBrand(brand) ? "VND" : "SGD", rate: 0,
+    customer: (p.customer || "").trim(), agent: (p.agent || "").toUpperCase(),
+    phone: p.phone || "", address: p.address || "", noAddrCheck: false,
+    date: p.date || p.odate || todayStr(), odate: p.odate || "", time: "",
+    note: p.note || "", status: "moi",
+    pay: p.pay || "chua", payMethod: p.payMethod || "Chưa chọn",
+    vnd: !!p.vnd,
+    depositVnd: p.pay === "coc" ? (p.depositVnd || 0) : 0,
+    deposit:    p.pay === "coc" ? (p.deposit || 0)    : 0,
+    promoId:"", promoName:"", discPct:0, discount:0, manualDiscount:0, discountNote:"",
+    prep:"chua", picked:{}, items,
+    createdBy: WHO, createdAt: nowStamp()
+  };
+  ensureCode(rec);
+  return rec;
+}
+
+/* tải thẳng một ảnh bill về máy — dùng cho xuất hàng loạt */
+async function downloadBill(o){
+  const cv = await billImage(o);
+  const blob = await canvasBlob(cv);
+  const name = "Bill-" + orderCode(o).replace("#", "") + "-"
+    + (o.customer || "khach").replace(/[^\p{L}\p{N}]+/gu, "-").slice(0, 24) + ".png";
+  let dl = null;
+  try{ dl = window.claude && window.claude.use ? await window.claude.use("downloads") : null; }catch(e){}
+  if(dl && blob){ await dl.save({filename:name, data:blob}); return true; }
+  if(blob && window.URL && URL.createObjectURL){
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click();
+    setTimeout(()=>{ try{ a.remove(); URL.revokeObjectURL(url); }catch(e){} }, 5000);
+    return true;
+  }
+  return false;
+}
+
+let BULK_ROWS = [];
+
+function bulkForm(){
+  BULK_ROWS = [];
+  openDialog("Dán cả lô", `
+    <div class="field">
+      <label>Dán nguyên đoạn chat trong group chốt đơn</label>
+      <textarea id="bulkpaste" style="min-height:150px" placeholder="1. Ms Hiền Tô - MT&#10;Sđt : 86418931&#10;Đ/c : 987a Jurong West St 93, #12-561 S641987&#10;3 bún chả: 54$&#10;Tổng: 54$&#10;TK nhận: VFS&#10;Đã thanh toán full&#10;Ngày giao : 26/11/2026&#10;&#10;2. Khách kế tiếp - ThL&#10;…"></textarea>
+      <button type="button" class="btn soft sm" id="bulksplit" style="margin-top:8px">🔍 Tách đơn</button>
+      <div class="note" style="font-size:11.5px;margin-top:8px">Mỗi đơn phải bắt đầu bằng <b>số thứ tự</b> (1. · 2- …). Tán gẫu xen giữa app tự bỏ.</div>
+    </div>
+    <div id="bulklist"></div>
+  `, [
+    {label:"Đóng", cls:"ghost", fn:null},
+    {label:"Tạo đơn đã chọn", cls:"", fn:()=> bulkCreate()}
+  ]);
+  document.getElementById("bulksplit").onclick = ()=>{
+    const txt = document.getElementById("bulkpaste").value;
+    const blocks = splitOrderBlocks(txt);
+    if(!blocks.length){ toast("Không thấy đơn nào — đơn phải bắt đầu bằng 1. 2. 3."); return; }
+    BULK_ROWS = blocks.map(b=>{
+      const p = parseOrderMsg(b);
+      return {raw:b, p:p, brand: p.brand || DEFAULT_BRAND, ok:true};
+    });
+    drawBulkList();
+  };
+}
+
+function bulkWarn(r){
+  const w = [];
+  const p = r.p;
+  if(!p.customer) w.push("chưa thấy tên khách");
+  if(!(p.lines || []).length) w.push("chưa thấy món nào");
+  if(!p.date && !p.odate) w.push("chưa thấy ngày");
+  if(!/^\s*(?:t[oổ]ng|total)/im.test(r.raw) && (p.lines || []).some(l=> l.qty > 1 && l.price > 0))
+    w.push("<b>thiếu dòng Tổng</b> — kiểm lại giá, dễ sai gấp số lượng");
+  if(!p.brandLocked) w.push("chưa ghi <b>TK nhận</b> — logo đang lấy theo ô bên dưới");
+  const ck = checkAddress(p.address || "", r.brand);
+  if(!ck.ok) w.push("địa chỉ thiếu " + ck.miss.join(", "));
+  return w;
+}
+
+function drawBulkList(){
+  const box = document.getElementById("bulklist"); if(!box) return;
+  box.innerHTML = '<div class="sec-h" style="margin-top:16px"><h2>Thấy ' + BULK_ROWS.length + ' đơn</h2></div>'
+    + BULK_ROWS.map((r, i)=>{
+      const p = r.p;
+      const tong = (p.lines || []).reduce((s, l)=> s + l.qty * l.price, 0);
+      const w = bulkWarn(r);
+      return '<div class="card" style="padding:10px;margin-bottom:8px">'
+        + '<div style="display:flex;gap:8px;align-items:flex-start">'
+        + '<input type="checkbox" class="bkchk" data-i="' + i + '"' + (r.ok ? " checked" : "") + ' style="width:auto;margin-top:4px">'
+        + '<div style="flex:1;min-width:0">'
+        +   '<div style="font-weight:700">' + esc(p.customer || "(chưa rõ tên)") + (p.agent ? ' <span style="font-weight:500;color:var(--ink-3)">· ' + esc(p.agent) + '</span>' : "") + '</div>'
+        +   '<div style="font-size:12px;color:var(--ink-2);margin:2px 0">'
+        +     (p.date ? "giao " + p.date.split("-").reverse().join("/") : "chưa có ngày giao")
+        +     ' · ' + (p.lines || []).length + ' món · <b>' + (isVndBrand(r.brand) ? vnd(tong) : money(tong)) + '</b>'
+        +     ' · ' + (p.pay === "da" ? "đã thu đủ" : p.pay === "coc" ? "đã cọc" : "chưa thu") + '</div>'
+        +   '<select class="bkbrand" data-i="' + i + '" style="font-size:12px;padding:4px 6px;margin:4px 0">'
+        +     BRANDS.map(x=> '<option' + (r.brand === x ? " selected" : "") + '>' + x + '</option>').join("") + '</select>'
+        +   (w.length ? '<div class="addrmiss" style="margin-top:4px;font-size:11.5px">⚠ ' + w.join("<br>⚠ ") + '</div>' : "")
+        + '</div></div></div>';
+    }).join("");
+  box.querySelectorAll(".bkchk").forEach(c=> c.onchange = ()=>{ BULK_ROWS[+c.dataset.i].ok = c.checked; });
+  box.querySelectorAll(".bkbrand").forEach(s=> s.onchange = ()=>{
+    BULK_ROWS[+s.dataset.i].brand = s.value; drawBulkList();
+  });
+}
+
+function bulkCreate(){
+  const chon = BULK_ROWS.filter(r=> r.ok);
+  if(!chon.length){ toast("Chưa chọn đơn nào"); return false; }
+  const made = [];
+  /* tạo theo thứ tự ngày giao tăng dần để số thứ tự mã bill chạy đúng */
+  chon.slice().sort((a, b)=> String(a.p.date || a.p.odate || "").localeCompare(String(b.p.date || b.p.odate || "")))
+      .forEach(r=>{
+        const rec = recFromParse(r.p, r.brand);
+        mergeUp(DB.orders, rec, "id"); pushOutbox("order", rec);
+        made.push(rec);
+      });
+  save();
+  toast("Đã tạo " + made.length + " đơn");
+  bulkDone(made);
+  return false;                        /* giữ hộp thoại để xuất ảnh luôn */
+}
+
+function bulkDone(made){
+  openDialog("Đã tạo " + made.length + " đơn",
+    '<div class="note" style="margin-bottom:12px">Bấm <b>Xuất hết ảnh bill</b> rồi chọn <b>Cho phép</b> khi trình duyệt hỏi tải nhiều tệp.</div>'
+    + made.map(o=> '<div class="card" style="padding:9px;margin-bottom:6px">'
+        + '<b>' + esc(orderCode(o)) + '</b> · ' + esc(o.customer || "Khách lẻ")
+        + '<div style="font-size:12px;color:var(--ink-2)">' + esc(o.brand) + ' · ' + money(orderTotal(o)) + '</div></div>').join("")
+    + '<div id="bulkprog" style="font-size:12.5px;color:var(--ink-2);margin-top:10px"></div>',
+    [
+      {label:"Xong", cls:"ghost", fn:()=>{ go("orders"); }},
+      {label:"💾 Xuất hết ảnh bill", cls:"", fn:()=>{ bulkExport(made); return false; }}
+    ]);
+}
+
+async function bulkExport(made){
+  const prog = document.getElementById("bulkprog");
+  let ok = 0;
+  for(let i = 0; i < made.length; i++){
+    if(prog) prog.textContent = "Đang tạo ảnh " + (i + 1) + "/" + made.length + "…";
+    try{ if(await downloadBill(made[i])) ok++; }catch(e){}
+    await new Promise(r=> setTimeout(r, 500));
+  }
+  if(prog) prog.textContent = "Xong — đã tải " + ok + "/" + made.length + " ảnh bill về máy.";
+  toast("Đã xuất " + ok + " ảnh bill");
+}
+
 function orderForm(id){
   const o = id ? DB.orders.find(x=>x.id===id) : null;
   const d = o || {id:uid(), date:todayStr(), time:"", brand:DEFAULT_BRAND, customer:"", phone:"", address:"", note:"", items:[], status:"moi", pay:"chua", payMethod:"Chưa chọn", deposit:0, prep:"chua", picked:{},
