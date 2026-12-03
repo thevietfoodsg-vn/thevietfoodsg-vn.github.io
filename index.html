@@ -882,6 +882,25 @@ const BRANDCODE = {
   "Dầu Gió":          "DAG"
 };
 function brandCode(b){ return BRANDCODE[b] || "DON"; }
+/* Nhân viên ghi "TK nhận: VFS" / "TK: 3SIS" / "CK: Viet SG Food" → ra đúng thương hiệu.
+   Nhận cả mã bill (VFS, 3SIS…), mã page (VSF, JCE…) lẫn tên công ty viết tay.     */
+function brandFromText(s){
+  const raw = String(s||"");
+  const code = raw.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if(!code) return "";
+  /* khớp mã bill: VFS20261202004 cũng ra Viet SG Food */
+  for(const b in BRANDCODE){ const c = BRANDCODE[b]; if(code === c || code.indexOf(c) === 0) return b; }
+  /* khớp mã page cũ trong CODEBRAND: VSF, 3SISTERS, JCEXPRESS… */
+  for(const k in CODEBRAND){ if(code === k || code.indexOf(k) === 0) return CODEBRAND[k]; }
+  /* khớp tên công ty viết tay, bỏ dấu */
+  const n = norm(raw);
+  let hit = "";
+  BRANDS.forEach(b=>{ const nb = norm(b); if(nb && n.indexOf(nb) >= 0) hit = b; });
+  if(hit) return hit;
+  if(/vietsg|vietsgfood|thevietfood/.test(n.replace(/\s/g, ""))) return "Viet SG Food";
+  if(/3sis|basis|bachi/.test(n.replace(/\s/g, "")))              return "3 Sisters";
+  return "";
+}
 /* Ngày dùng để đánh mã bill:
    - Thực phẩm GIAO TẠI SINGAPORE (Viet SG, VNM, 3 Sis, Khai Tâm Chay, Bánh Mì Chả Lụa)
      → lấy NGÀY GIAO, vì bếp và kho chạy theo ngày giao
@@ -933,11 +952,14 @@ function checkAddress(a, brand){
      #05-67 · #05–67 · #05/67 · #05.67 · #05 67 · #0567 · ＃05-67 (dấu # kiểu Nhật)
      · B2-38A (tầng hầm, không có dấu #) · Unit 05-67 · Level 5-67          */
   const UNIT_RE = SG_UNIT_RE;
-  if(!UNIT_RE.test(s)) miss.push("số tầng dạng #05-67");
+  /* Số tầng là NHẮC, không phải chặn: mặt bằng shop, nhà phố, landed house
+     thật sự không có #05-67 — chặn thì không xuất được bill cho khách shop. */
+  const soft = [];
+  if(!UNIT_RE.test(s)) soft.push("số tầng (#05-67) — bỏ qua được nếu là mặt bằng shop / nhà phố");
   if(!/(?:^|[^\d])\d{6}(?![\d])/.test(s)) miss.push("mã bưu chính 6 số");
   const body = s.replace(new RegExp(UNIT_RE.source,"g"),"").replace(/\d{6}/g,"").replace(/[^\p{L}\s]/gu," ").trim();
   if(body.replace(/\s+/g,"").length < 5) miss.push("tên đường hoặc tên toà nhà");
-  return {ok: miss.length === 0, miss};
+  return {ok: miss.length === 0, miss, soft};
 }
 /* bỏ dấu để tìm "xoai" ra "Xoài" */
 function norm(s){ return String(s||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/đ/g,"d").replace(/\s+/g," ").trim(); }
@@ -1242,6 +1264,18 @@ function parseOrderMsg(txt){
     if(!line || /^[-–—=_*·.]{2,}$/.test(line)){ addrMode = false; return; }
     let m;
 
+    /* ---- TÀI KHOẢN NHẬN TIỀN → quyết định logo trên bill ----
+       "TK nhận: VFS" · "TK: 3SIS" · "CK: Viet SG Food" · "Page: Khai Tâm Chay"
+       Dòng nào không ra được thương hiệu (vd "Số TK: 96247J5EWN") thì bỏ qua,
+       để các luật phía dưới xử tiếp.                                          */
+    if((m = line.match(/^(?:tk\s*nh[aậ]n|t[aà]i\s*kho[aả]n\s*nh[aậ]n|nh[aậ]n\s*ti[eề]n|ti[eề]n\s*v[eề]|s[ốô]\s*tk|stk|s[ốô]\s*t[aà]i\s*kho[aả]n|t[aà]i\s*kho[aả]n|tk|ck\s*v[eề]|page\s*t[ií]nh\s*ti[eề]n|page)\s*[:.\-]\s*(.+)$/i))){
+      const b = brandFromText(m[1]);
+      if(b){ out.brand = b; out.brandLocked = true; addrMode = false; return; }
+      /* không ra thương hiệu mà trông như SỐ tài khoản → bỏ hẳn dòng này,
+         đừng để nó dính vào địa chỉ rồi in lên bill khách.                 */
+      if(/^[A-Za-z0-9\s.\-]{5,}$/.test(m[1]) && m[1].replace(/\D/g, "").length >= 5){ addrMode = false; return; }
+    }
+
     if((m = line.match(/^(?:s[đd]t|so\s*dien\s*thoai|số\s*điện\s*thoại|phone|tel|hp|[đd]\s*t|mobile|contact)\s*[:.\-]?\s*(.+)$/i))){
       const d = m[1].replace(/\D/g,"");
       out.phone = cleanPhone(d);
@@ -1393,7 +1427,8 @@ function parseOrderMsg(txt){
      và không in chữ đó lên bill của khách */
   out.pctHint = 0;
   out.lines.forEach(l=>{ if(l.pctHint > out.pctHint) out.pctHint = l.pctHint; delete l.pctHint; });
-  if(out.agent) out.brand = brandFromAgent(out.agent) || "";
+  /* mã nhân viên chỉ đoán thương hiệu khi tin nhắn CHƯA ghi rõ tài khoản nhận tiền */
+  if(!out.brandLocked && out.agent) out.brand = brandFromAgent(out.agent) || "";
   /* dòng chỉ có mỗi số điện thoại thì đã lấy vào ô sđt rồi — đừng để lọt vào Ghi chú */
   const restClean = rest.filter(x=>{
     const t = String(x).trim();
@@ -1970,15 +2005,17 @@ function orderForm(id){
       const bn = (document.getElementById("f_brand")||{}).value || "";
       box.innerHTML = skip ? "" : (isVNBrand(bn)
         ? '<div class="addrmiss">Địa chỉ Việt Nam: <b>số nhà · đường · phường/xã · quận/huyện · tỉnh/thành</b></div>'
-        : '<div class="addrmiss">Cần: <b>tên đường / toà nhà</b> · <b>số tầng</b> (#05-67 hoặc B2-38A) · <b>mã bưu chính 6 số</b></div>');
+        : '<div class="addrmiss">Cần: <b>tên đường / toà nhà</b> · <b>mã bưu chính 6 số</b> — thêm <b>số tầng</b> (#05-67) nếu là chung cư / cao ốc</div>');
       if(okBtn){ okBtn.disabled = false; okBtn.style.opacity = ""; }
       return;
     }
     const bnow = (document.getElementById("f_brand")||{}).value || "";
     const ck = checkAddress(v, bnow);
+    const nhac = (ck.soft && ck.soft.length)
+      ? '<div class="addrmiss" style="opacity:.75">Chưa có ' + ck.soft.join(" · ") + '</div>' : "";
     box.innerHTML = ck.ok
-      ? '<div class="addrok">✓ Địa chỉ hợp lệ — xuất bill được</div>'
-      : '<div class="addrmiss">⚠ Còn thiếu: <b>' + ck.miss.join("</b> · <b>") + '</b></div>';
+      ? '<div class="addrok">✓ Địa chỉ hợp lệ — xuất bill được</div>' + nhac
+      : '<div class="addrmiss">⚠ Còn thiếu: <b>' + ck.miss.join("</b> · <b>") + '</b></div>' + nhac;
     if(okBtn){ okBtn.disabled = !ck.ok; okBtn.style.opacity = ck.ok ? "" : ".45"; }
   }
   /* nhận ra khách quen theo số điện thoại, điền sẵn tên và địa chỉ */
