@@ -882,8 +882,16 @@ const BRANDCODE = {
   "Dầu Gió":          "DAG"
 };
 function brandCode(b){ return BRANDCODE[b] || "DON"; }
-/* ngày dùng để đánh mã: ưu tiên ngày đặt, chưa có thì lấy ngày giao */
-function codeDate(o){ return (o && o.odate) || (o && o.date) || todayStr(); }
+/* Ngày dùng để đánh mã bill:
+   - Thực phẩm GIAO TẠI SINGAPORE (Viet SG, VNM, 3 Sis, Khai Tâm Chay, Bánh Mì Chả Lụa)
+     → lấy NGÀY GIAO, vì bếp và kho chạy theo ngày giao
+   - JCExpress và 2 page bán Việt Nam (Bắp Rang, Dầu Gió)
+     → lấy NGÀY ĐẶT, tức ngày ra bill                                      */
+function codeDate(o){
+  if(!o) return todayStr();
+  if(isVndBrand(o.brand)) return o.odate || o.date || todayStr();   /* ngày đặt */
+  return o.date || o.odate || todayStr();                            /* ngày giao */
+}
 function ymd8(d){ const p = String(d||todayStr()).split("-"); return p[0] + p[1] + p[2]; }
 
 function nextBillCode(o){
