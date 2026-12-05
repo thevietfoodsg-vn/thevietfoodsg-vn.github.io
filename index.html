@@ -915,26 +915,30 @@ function codeDate(o){
 }
 function ymd8(d){ const p = String(d||todayStr()).split("-"); return p[0] + p[1] + p[2]; }
 
+/* MỘT DÃY SỐ DUY NHẤT cho mọi thương hiệu (cô chốt 05/12/2026).
+   Phần chữ đứng trước chỉ để nhìn biết tiền vào tài khoản nào — nó KHÔNG có
+   dãy đếm riêng. Nhờ vậy đổi thương hiệu một đơn không làm xô số các đơn khác. */
 function nextBillCode(o){
-  const bc = brandCode(o.brand), nam = ymd8(codeDate(o)).slice(0, 4);
-  const dau = bc + nam;                      /* vd "3SIS2026" */
+  const nam = ymd8(codeDate(o)).slice(0, 4);
   let mx = 0;
   DB.orders.forEach(x=>{
     if(x.id === o.id || !x.code) return;
     const c = String(x.code);
-    if(c.indexOf(dau) !== 0) return;          /* khác ngách hoặc khác năm */
-    const n = parseInt(c.slice(dau.length + 4), 10);   /* bỏ 4 số tháng-ngày */
+    const m = c.match(/^([A-Z0-9]+?)(\d{4})(\d{4})(\d{3})$/);   /* MÃ + năm + thángngày + stt */
+    if(!m || m[2] !== nam) return;                               /* chỉ đếm trong cùng năm */
+    const n = parseInt(m[4], 10);
     if(n > mx) mx = n;
   });
-  const stt = mx + 1;
-  return bc + ymd8(codeDate(o)) + String(stt).padStart(3, "0");
+  return brandCode(o.brand) + ymd8(codeDate(o)) + String(mx + 1).padStart(3, "0");
 }
 function orderCode(o){ return o.code || o.id.slice(-4).toUpperCase(); }
 /* cấp mã mới nếu chưa có, hoặc nếu đổi ngày giao sang ngày khác */
 function ensureCode(o){
-  /* cấp mã mới khi chưa có, hoặc khi đổi ngách / đổi năm / đổi ngày đặt */
-  const dung = brandCode(o.brand) + ymd8(codeDate(o));
-  if(!o.code || String(o.code).indexOf(dung) !== 0) o.code = nextBillCode(o);
+  const m = String(o.code || "").match(/^([A-Z0-9]+?)(\d{8})(\d{3})$/);
+  /* Đã có mã rồi thì CHỈ thay phần chữ (thương hiệu) và phần ngày —
+     GIỮ NGUYÊN số thứ tự. Sửa logo không được làm xô số của đơn khác. */
+  if(m) o.code = brandCode(o.brand) + ymd8(codeDate(o)) + m[3];
+  else  o.code = nextBillCode(o);
   return o.code;
 }
 
