@@ -636,9 +636,107 @@ function applyOutbox(){
   return true;
 }
 
+/* ===================== ĐỒNG BỘ GOOGLE SHEET =====================
+   Máy nào cũng ghi vào cùng một file SỔ VẬN HÀNH, nên cô và nhân viên
+   mở app trên máy khác nhau vẫn thấy chung một danh sách đơn.
+   Cầu nối là một Apps Script chạy dưới tài khoản của cô (doGet/doPost).   */
+const SYNC_LS = "3sis_sync_v1";
+let SYNC = (function(){
+  try{ return Object.assign({url:"", key:"", on:false, last:""}, JSON.parse(localStorage.getItem(SYNC_LS)||"{}")); }
+  catch(e){ return {url:"", key:"", on:false, last:""}; }
+})();
+function saveSync(){ try{ localStorage.setItem(SYNC_LS, JSON.stringify(SYNC)); }catch(e){} }
+function syncReady(){ return !!(SYNC.on && SYNC.url && SYNC.key); }
+
+/* bản phẳng để cô ĐỌC được trong sheet — cột raw mới là bản app đọc lại */
+function donPhang(o){
+  const total = orderNet(o);
+  const dep   = depCur(o);
+  const remain = (o.pay === "da") ? 0 : Math.max(0, +(total - dep).toFixed(2));
+  const mon = (o.items||[]).map(i=> i.qty + " " + (i.unit||"phần") + " " + i.name).join(" · ");
+  return {
+    id:o.id, code:o.code||"", date:o.date||"", brand:o.brand||"",
+    customer:o.customer||"", phone:o.phone||"", address:o.address||"",
+    goods:orderTotal(o), discount:orderDisc(o), total:total,
+    deposit:dep, remain:remain,
+    pay:({da:"Đã thu đủ", coc:"Đã cọc", chua:"Chưa thu"})[o.pay] || o.pay || "",
+    status:o.status||"", prep:o.prep||"", createdBy:o.createdBy||"",
+    note:o.note||"", itemsText:mon, raw:JSON.stringify(o)
+  };
+}
+
+let syncBusy = false, syncTimer = null;
+function syncSoon(){
+  if(!syncReady()) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(()=> syncDay(true), 2500);
+}
+
+/* ĐẨY LÊN — gửi tất cả đơn / kho / cần mua */
+async function syncDay(imLang){
+  if(!syncReady() || syncBusy) return false;
+  syncBusy = true;
+  try{
+    const body = {
+      key: SYNC.key,
+      orders: DB.orders.map(donPhang),
+      items: DB.items.map(i=>({sku:i.sku, name:i.name, group:i.group||"", unit:i.unit||"",
+                               qty:i.qty||0, min:i.min||0, cost:i.cost||0, price:i.price||0, kg:i.kg||0})),
+      buy: (DB.buy||[]).map(b=>({id:b.id, name:b.name, qty:b.qty||"", status:b.status||"", note:b.note||"", sku:b.sku||""}))
+    };
+    const r = await fetch(SYNC.url, {method:"POST", body: JSON.stringify(body)});
+    const j = await r.json();
+    if(!j.ok) throw new Error(j.loi || "Sheet từ chối");
+    SYNC.last = new Date().toISOString(); saveSync();
+    if(!imLang) toast("Đã đẩy " + body.orders.length + " đơn lên sổ");
+    return true;
+  }catch(e){
+    if(!imLang) toast("Đẩy lên hỏng: " + e.message);
+    return false;
+  }finally{ syncBusy = false; syncSao(); }
+}
+
+/* KÉO VỀ — lấy dữ liệu trên sheet, đơn nào mới hơn thì lấy bản trên sheet */
+async function syncKeo(imLang){
+  if(!syncReady() || syncBusy) return false;
+  syncBusy = true;
+  try{
+    const r = await fetch(SYNC.url + "?key=" + encodeURIComponent(SYNC.key) + "&t=" + Date.now());
+    const j = await r.json();
+    if(!j.ok) throw new Error(j.loi || "Sheet từ chối");
+    let them = 0, sua = 0;
+    (j.orders||[]).forEach(o=>{
+      if(!o || !o.id) return;
+      const cu = DB.orders.find(x=>x.id===o.id);
+      if(!cu){ DB.orders.push(o); them++; }
+      else if(JSON.stringify(cu) !== JSON.stringify(o)){ mergeUp(DB.orders, o, "id"); sua++; }
+    });
+    (j.items||[]).forEach(i=>{ if(i && i.sku && !DB.items.find(x=>x.sku===i.sku)) DB.items.push(i); });
+    DB.orders.forEach(o=>{ if(!o.prep) o.prep="chua"; if(!o.picked) o.picked={}; });
+    SYNC.last = new Date().toISOString(); saveSync();
+    localSave();
+    if(!imLang) toast(them||sua ? ("Lấy về " + them + " đơn mới, cập nhật " + sua) : "Sổ không có gì mới");
+    if(them || sua){ renderTabs && renderTabs(); viewOrders && viewOrders(); }
+    return true;
+  }catch(e){
+    if(!imLang) toast("Kéo về hỏng: " + e.message);
+    return false;
+  }finally{ syncBusy = false; syncSao(); }
+}
+
+function syncSao(){
+  const el = document.getElementById("syncState");
+  if(!el) return;
+  if(!syncReady()){ el.textContent = "Chưa bật — dữ liệu chỉ nằm trên máy này."; el.style.color = "var(--muted)"; return; }
+  if(syncBusy){ el.textContent = "Đang đồng bộ…"; el.style.color = "var(--muted)"; return; }
+  el.textContent = SYNC.last ? ("Đã đồng bộ lúc " + new Date(SYNC.last).toLocaleString("vi-VN")) : "Đã bật, chưa chạy lần nào.";
+  el.style.color = "var(--accent)";
+}
+
 let saveTimer = null, saving = false, dirty = false;
 function save(){
   localSave();
+  syncSoon();
   dirty = true;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(flush, 1200);
@@ -713,6 +811,12 @@ async function boot(){
   const had = applyOutbox();
   if(had && SAVE_MODE==="cloud"){ dirty = true; flush(); }
   localSave();
+
+  /* mở app là kéo sổ về trước, để máy nào cũng thấy đơn của máy kia */
+  if(syncReady()){
+    try{ await syncKeo(true); }catch(e){}
+    setInterval(()=>{ if(!document.hidden) syncKeo(true); }, 120000);
+  }
 }
 
 /* ============== 3. TIỆN ÍCH ============== */
@@ -3965,7 +4069,25 @@ function viewSet(){
     : "Đang lưu trên máy này thôi. Chia sẻ link cho nhân viên với quyền chỉnh sửa để dùng chung dữ liệu.";
 
   $("#v-set").innerHTML =
-    '<div class="sec"><div class="sec-h"><h2>Mã PIN</h2></div>'
+    '<div class="sec"><div class="sec-h"><h2>Đồng bộ sổ chung</h2>'
+    + '<span class="spacer"></span><span class="count">'+(syncReady()?"đang bật":"tắt")+'</span></div>'
+    + '<div class="card" style="padding:14px">'
+    + '<div class="note" style="margin-bottom:12px">Bật cái này thì đơn của cô và của nhân viên dồn chung vào một file Google Sheet. '
+    + 'Máy nào mở app cũng thấy cùng một danh sách. Tắt thì dữ liệu chỉ nằm trên máy đang dùng.</div>'
+    + '<div class="field"><label>Đường dẫn cầu nối (…/exec)</label><input id="sy_url" placeholder="https://script.google.com/macros/s/..../exec" value="'+esc(SYNC.url)+'"></div>'
+    + '<div class="field"><label>Khoá bí mật</label><input id="sy_key" placeholder="jc3sis2026" value="'+esc(SYNC.key)+'"></div>'
+    + '<label style="display:flex;align-items:center;gap:8px;margin:4px 0 12px;cursor:pointer"><input type="checkbox" id="sy_on"'+(SYNC.on?" checked":"")+'> <span>Bật đồng bộ</span></label>'
+    + '<div id="syncState" class="note" style="margin-bottom:12px"></div>'
+    + '<div class="three">'
+    + '<button class="btn sm" id="sy_save">Lưu</button>'
+    + '<button class="btn soft sm" id="sy_test">Kiểm tra</button>'
+    + '<button class="btn soft sm" id="sy_pull">Kéo sổ về</button>'
+    + '</div>'
+    + '<button class="btn ghost sm" id="sy_push" style="margin-top:8px;width:100%">Đẩy hết lên sổ</button>'
+    + '<div class="note" style="margin-top:12px">Đường dẫn và khoá là chìa khoá vào dữ liệu khách — chỉ đưa cho người trong nhà.</div>'
+    + '</div></div>'
+
+    + '<div class="sec"><div class="sec-h"><h2>Mã PIN</h2></div>'
     + '<div class="card" style="padding:14px">'
     + '<div class="three"><div class="field"><label>Nhân viên</label><input id="s_staff" maxlength="4" inputmode="numeric" value="'+esc(DB.pins.staff)+'"></div>'
     + '<div class="field"><label>Kho</label><input id="s_stock" maxlength="4" inputmode="numeric" value="'+esc(DB.pins.stock)+'"></div>'
@@ -4033,6 +4155,28 @@ function viewSet(){
     + '<tr><td>Mặt hàng trong kho</td><td class="mono">'+DB.items.length+'</td></tr>'
     + '<tr><td>Mặt hàng sắp hết</td><td class="mono">'+lowStock().length+'</td></tr>'
     + '</table></div></div>';
+
+  syncSao();
+  $("#sy_save").onclick = ()=>{
+    SYNC.url = $("#sy_url").value.trim();
+    SYNC.key = $("#sy_key").value.trim();
+    SYNC.on  = $("#sy_on").checked;
+    if(SYNC.on && !/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/.test(SYNC.url)){
+      toast("Đường dẫn phải kết thúc bằng /exec"); return;
+    }
+    saveSync(); viewSet(); toast(SYNC.on ? "Đã bật đồng bộ" : "Đã tắt đồng bộ");
+  };
+  $("#sy_test").onclick = async ()=>{
+    const u = $("#sy_url").value.trim(), k = $("#sy_key").value.trim();
+    if(!u || !k){ toast("Thiếu đường dẫn hoặc khoá"); return; }
+    try{
+      const r = await fetch(u + "?key=" + encodeURIComponent(k) + "&action=ping&t=" + Date.now());
+      const j = await r.json();
+      toast(j.ok ? ("Nối được: " + j.ten) : ("Sheet từ chối: " + (j.loi||"")));
+    }catch(e){ toast("Không nối được: " + e.message); }
+  };
+  $("#sy_pull").onclick = ()=> syncKeo(false);
+  $("#sy_push").onclick = ()=> syncDay(false);
 
   $("#s_savepin").onclick = ()=>{
     const a = $("#s_staff").value.replace(/\D/g,"").slice(0,4);
